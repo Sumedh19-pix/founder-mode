@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules
+dist
+build
+*.tsbuildinfo
+*.app
+
+# Saves and local data (never commit a run, a device key or the database)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+device-key.txt
+window.json
+
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editor and OS files
+.DS_Store
+*.log
+.freebuff/

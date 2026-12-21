@@ -1,0 +1,24 @@
+appId: com.foundermode.sf
+productName: Founder Mode
+copyright: Copyright © 2026 Founder Mode
+directories:
+  output: build/app
+  buildResources: build
+files:
+  - electron/main.cjs
+  - package.json
+extraResources:
+  - from: build/founder-mode-server
+    to: bin/founder-mode-server
+  - from: dist/client
+    to: client
+asar: true
+mac:
+  icon: build/icon.icns
+  category: public.app-category.games
+  identity: null
+  hardenedRuntime: false
+  target:
+    - target: dir
+      arch:
+        - arm64
