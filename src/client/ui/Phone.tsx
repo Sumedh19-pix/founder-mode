@@ -6,11 +6,17 @@ import { worldTime } from '../../shared/clock'
 import { levelOf, SKILLS } from '../../shared/model'
 import { buildCity, type City } from '../../worlds/sf/city'
 import { buildingById } from '../../worlds/sf/regions'
+import { cityPois, nearestPois } from '../../worlds/sf/minimap'
+import { candidatesAt, investorsAt } from '../../worlds/sf/opportunities'
+import { evaluateHire, evaluateInvest } from '../../worlds/sf/spots'
 import { eventsOn } from '../../worlds/sf/events'
 import { AMAZIN_CATALOG, DELIVERY_MENU, itemDef } from '../../worlds/sf/items'
 import { allObjectKinds } from '../../worlds/sf/objects'
 import { burnOf, ipoGaps, runwayMonths, valuationOf } from '../../worlds/sf/sim'
 import { currentStep, STORY } from '../../worlds/sf/story'
+import { GIGS, LOW_CASH, LOW_CASH_HINT, QUICK_LOAN } from '../../worlds/sf/gigs'
+import { audio } from '../audio'
+import { phoneAlerts, type PhoneAlert } from '../notifications'
 import { money, report } from '../game'
 import { net } from '../net'
 import { setUi, toast, useUi } from '../store'
@@ -18,9 +24,12 @@ import { game } from './GameView'
 import { ThesisView } from './Panels'
 
 const APPS: { id: string; name: string; icon: string; bg: string }[] = [
+  { id: 'alerts', name: 'Alerts', icon: '!', bg: '#ffb35a' },
   { id: 'goals', name: 'Goals', icon: '★', bg: '#ffd34a' },
   { id: 'company', name: 'Company', icon: '▲', bg: '#5fd28a' },
   { id: 'offers', name: 'Offers', icon: '$', bg: '#7ee0a0' },
+  { id: 'hire', name: 'Hire', icon: '☺', bg: '#ff6ec7' },
+  { id: 'raise', name: 'Raise', icon: '$', bg: '#4be3ff' },
   { id: 'contacts', name: 'Contacts', icon: '☺', bg: '#8ecbff' },
   { id: 'map', name: 'Map', icon: '⌖', bg: '#7aa6d6' },
   { id: 'waymore', name: 'Waymore', icon: '◉', bg: '#e8eef2' },
@@ -33,6 +42,7 @@ const APPS: { id: string; name: string; icon: string; bg: string }[] = [
   { id: 'calendar', name: 'Events', icon: '▦', bg: '#e8c4c4' },
   { id: 'news', name: 'TechScrunch', icon: '▤', bg: '#5fb072' },
   { id: 'board', name: 'Leaders', icon: '♛', bg: '#c49a3a' },
+  { id: 'gigs', name: 'Gigs', icon: '✎', bg: '#e0a84f' },
   { id: 'bank', name: 'Bank', icon: '¤', bg: '#2f6b5e' },
   { id: 'legal', name: 'Legal', icon: '§', bg: '#8a6448' },
   { id: 'atlas', name: 'Atlas', icon: '⚑', bg: '#6b4b8a' },
@@ -46,6 +56,8 @@ export function Phone() {
   const me = useUi((s) => s.me)
   useEffect(() => {
     if (!app) return
+    // The phone hides the city map overlay while it is open.
+    setUi({ mapOpen: false })
     const esc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setUi({ phone: app === 'home' ? null : 'home' })
     }
@@ -83,12 +95,18 @@ function AppBody({ app }: { app: string }) {
   switch (app) {
     case 'home':
       return <Home />
+    case 'alerts':
+      return <Alerts />
     case 'goals':
       return <Goals />
     case 'company':
       return <CompanyApp />
     case 'offers':
       return <Offers />
+    case 'hire':
+      return <HireApp />
+    case 'raise':
+      return <RaiseApp />
     case 'contacts':
       return <Contacts />
     case 'map':
@@ -113,6 +131,8 @@ function AppBody({ app }: { app: string }) {
       return <News />
     case 'board':
       return <Board />
+    case 'gigs':
+      return <Gigs />
     case 'bank':
       return <Bank />
     case 'legal':
@@ -128,20 +148,62 @@ function AppBody({ app }: { app: string }) {
   }
 }
 
+function useAlerts(): PhoneAlert[] {
+  const me = useUi((s) => s.me)
+  const co = useUi((s) => s.company)
+  const clock = useUi((s) => s.clock)
+  const mm = useUi((s) => s.minimap)
+  const target = mm?.target ?? null
+  if (!me) return []
+  return phoneAlerts({ me, co, clock, target, pois: mm?.pois, px: mm?.px, py: mm?.py })
+}
+
+function Alerts() {
+  const alerts = useAlerts()
+  return (
+    <div className="col">
+      {alerts.length === 0 ? (
+        <div className="muted small">No alerts right now. Notifications appear here when something needs your attention.</div>
+      ) : (
+        alerts.map((a) => (
+          <div key={a.id} className={`alert-item ${a.tone}`}>
+            <b>
+              {a.icon} {a.title}
+            </b>
+            <span className="small muted">{a.body}</span>
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
+
 function Home() {
   const me = useUi((s) => s.me)!
+  const alerts = useAlerts()
   return (
-    <div className="apps">
-      {APPS.map((a) => (
-        <button key={a.id} className="app" onClick={() => setUi({ phone: a.id })}>
-          <span className="ic" style={{ background: a.bg, color: a.bg === '#1f2228' ? '#fff' : '#1c1a2b' }}>
-            {a.icon}
-          </span>
-          {a.name}
-          {a.id === 'offers' && me.offers.length > 0 && <span className="badge">{me.offers.length}</span>}
+    <>
+      {alerts.length > 0 && (
+        <button className="alert-preview" onClick={() => setUi({ phone: 'alerts' })} title="Open alerts">
+          <b>
+            {alerts[0]!.icon} {alerts[0]!.title}
+          </b>
+          <span className="small muted">{alerts[0]!.body}</span>
         </button>
-      ))}
-    </div>
+      )}
+      <div className="apps">
+        {APPS.map((a) => (
+          <button key={a.id} className="app" onClick={() => setUi({ phone: a.id })}>
+            <span className="ic" style={{ background: a.bg, color: a.bg === '#1f2228' ? '#fff' : '#1c1a2b' }}>
+              {a.icon}
+            </span>
+            {a.name}
+            {a.id === 'offers' && me.offers.length > 0 && <span className="badge">{me.offers.length}</span>}
+            {a.id === 'alerts' && alerts.length > 0 && <span className="badge">{alerts.length}</span>}
+          </button>
+        ))}
+      </div>
+    </>
   )
 }
 
@@ -409,6 +471,139 @@ function SalaryEditor({ salary }: { salary: number }) {
       <button className="btn ghost" onClick={async () => report(await net.act('salary', { amount: Number(v) }))}>
         Set
       </button>
+    </div>
+  )
+}
+
+function HireApp() {
+  const me = useUi((s) => s.me)!
+  const co = useUi((s) => s.company)
+  const mm = useUi((s) => s.minimap)
+  const city = game?.regionHere() ?? buildCity()
+  const ctx = game?.ctx ?? { unit: () => undefined, day: worldTime(net.now()).day }
+  const bias = game?.bias ?? { owner: me.id, industries: co?.thesis.industries ?? [] }
+  const pois = mm?.pois ?? cityPois(city, { homeBuilding: null })
+  const px = mm?.px ?? Math.floor(city.spawn.x)
+  const py = mm?.py ?? Math.floor(city.spawn.y)
+  const spots = nearestPois(pois, px, py, 'hire', 6)
+  if (!co) return <div className="muted small">Plan a company first, then come back. Hiring needs a company and a budget.</div>
+  if (spots.length === 0) return <div className="muted small">No hiring spots on this map. Open the full map (N) for pink HIRE dots.</div>
+  return (
+    <div className="col">
+      <div className="small muted">Nearest hiring spots first. Each spot has 3 candidates today. Tap Go to walk there.</div>
+      {spots.map(({ poi }) => {
+        const b = city.byId.get(poi.id)
+        if (!b) return null
+        const cands = candidatesAt(b, ctx, bias)
+        return (
+          <div key={poi.id} className="paper col" style={{ gap: 6 }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <b>{b.name}</b>
+                <span className="tag" style={{ marginLeft: 6 }}>
+                  {b.district}
+                </span>
+                <div className="small muted">
+                  {poi.x}, {poi.y} · {poi.name}
+                </div>
+              </div>
+              <button className="btn ghost small" onClick={() => goTo(`b:${b.id}:0`, b.door?.x ?? b.x, b.door?.y ?? b.y, b.name)}>
+                Go
+              </button>
+            </div>
+            {cands.length === 0 ? (
+              <div className="small muted">No candidates here today. Try another pink HIRE spot.</div>
+            ) : (
+              cands.slice(0, 3).map((n) => {
+                const ev = evaluateHire(n, me, co)
+                return (
+                  <div key={n.key} className="item" style={{ alignItems: 'flex-start' }}>
+                    <div className="name" style={{ minWidth: 0 }}>
+                      <div>
+                        <b>{n.name}</b> <span className="small muted">{n.title}</span>
+                      </div>
+                      <div className="small" style={{ color: 'var(--gold)' }}>
+                        {n.hire ? `${money(n.hire.salary)}/yr as ${n.hire.as}` : 'Not looking for work'}
+                      </div>
+                      {ev.requirements.map((r) => (
+                        <div key={r.key} className="small" style={{ color: r.ok ? 'var(--good)' : 'var(--bad)' }}>
+                          {r.ok ? '✓' : '✗'} {r.line}
+                          {!r.ok && r.fix ? ` Fix: ${r.fix}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function RaiseApp() {
+  const me = useUi((s) => s.me)!
+  const co = useUi((s) => s.company)
+  const mm = useUi((s) => s.minimap)
+  const city = game?.regionHere() ?? buildCity()
+  const ctx = game?.ctx ?? { unit: () => undefined, day: worldTime(net.now()).day }
+  const bias = game?.bias ?? { owner: me.id, industries: co?.thesis.industries ?? [] }
+  const pois = mm?.pois ?? cityPois(city, { homeBuilding: null })
+  const px = mm?.px ?? Math.floor(city.spawn.x)
+  const py = mm?.py ?? Math.floor(city.spawn.y)
+  const spots = nearestPois(pois, px, py, 'investor', 6)
+  if (!co) return <div className="muted small">Plan a company first, then come back. Fundraising needs a company.</div>
+  if (spots.length === 0) return <div className="muted small">No investor spots on this map. Open the full map (N) for cyan INVESTOR dots, or take Caltrain to Sand Hill Road.</div>
+  return (
+    <div className="col">
+      <div className="small muted">Nearest investor spots first. Each spot has investors available today. Tap Go to walk there.</div>
+      {spots.map(({ poi }) => {
+        const b = city.byId.get(poi.id)
+        if (!b) return null
+        const invs = investorsAt(b, ctx, bias)
+        return (
+          <div key={poi.id} className="paper col" style={{ gap: 6 }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <b>{b.name}</b>
+                <span className="tag" style={{ marginLeft: 6 }}>
+                  {b.district}
+                </span>
+              </div>
+              <button className="btn ghost small" onClick={() => goTo(`b:${b.id}:0`, b.door?.x ?? b.x, b.door?.y ?? b.y, b.name)}>
+                Go
+              </button>
+            </div>
+            {invs.length === 0 ? (
+              <div className="small muted">No investor here today. Try another cyan INVESTOR spot.</div>
+            ) : (
+              invs.slice(0, 4).map((n) => {
+                const ev = evaluateInvest(n, me, co)
+                return (
+                  <div key={n.key} className="item" style={{ alignItems: 'flex-start' }}>
+                    <div className="name" style={{ minWidth: 0 }}>
+                      <div>
+                        <b>{n.name}</b> <span className="small muted">{n.title}</span>
+                      </div>
+                      <div className="small" style={{ color: 'var(--gold)' }}>
+                        {n.investor ? `${money(n.investor.check[0])}–${money(n.investor.check[1])} · ${n.investor.style}` : 'Not an investor'}
+                      </div>
+                      {ev.requirements.map((r) => (
+                        <div key={r.key} className="small" style={{ color: r.ok ? 'var(--good)' : 'var(--bad)' }}>
+                          {r.ok ? '✓' : '✗'} {r.line}
+                          {!r.ok && r.fix ? ` Fix: ${r.fix}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -1061,8 +1256,55 @@ function Bank() {
           </button>
         </div>
       )}
+      <div className="paper col" style={{ padding: 8 }}>
+        <b>Quick loan</b>
+        <div className="muted">
+          {money(QUICK_LOAN.amount)} now. Costs {Math.abs(QUICK_LOAN.reputation)} reputation and a favour. One per game day.
+        </div>
+        <button className="btn ghost" onClick={async () => report(await net.act('quick_loan'))}>
+          Quick loan: +{money(QUICK_LOAN.amount)}
+        </button>
+      </div>
       <FundCompany />
       <div className="muted">Need more? Visit a bank branch for a small business loan or venture debt, or raise from investors.</div>
+    </div>
+  )
+}
+
+function Gigs() {
+  const me = useUi((s) => s.me)!
+  const [busy, setBusy] = useState<string | null>(null)
+  const work = async (id: string) => {
+    setBusy(id)
+    const r = await net.act('gig', { job: id })
+    setBusy(null)
+    report(r)
+  }
+  return (
+    <div className="col small">
+      <div className="muted">
+        Small jobs that pay a little, take game time and cost energy. Your personal cash: {money(me.cash)}.
+      </div>
+      {me.cash < LOW_CASH && <div className="paper" style={{ padding: 8 }}>{LOW_CASH_HINT}</div>}
+      <div className="list">
+        {GIGS.map((g) => (
+          <div key={g.id} className="paper col" style={{ padding: 8 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <b>{g.name}</b>
+              <span style={{ color: 'var(--gold)' }}>+{money(g.pay)}</span>
+            </div>
+            <div className="muted">{g.blurb}</div>
+            <div className="row small muted" style={{ alignItems: 'center' }}>
+              <span>{g.hours}h game time</span>
+              <span>Energy {g.energy}</span>
+              <button className="btn small" disabled={busy !== null} onClick={() => void work(g.id)}>
+                {busy === g.id ? 'Working…' : 'Work'}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="muted">Short on cash right away? Open Bank for a quick loan: {money(QUICK_LOAN.amount)}, paid for with reputation and a favour.</div>
     </div>
   )
 }
@@ -1231,8 +1473,18 @@ function facingTile(): [number, number] {
 }
 
 function Settings() {
+  const [muted, setMuted] = useState(audio.settings.muted)
   return (
     <div className="col">
+      <button
+        className="btn ghost"
+        onClick={() => {
+          audio.unlock()
+          setMuted(audio.toggleMute())
+        }}
+      >
+        {muted ? 'Music: off (click to unmute)' : 'Music: on (click to mute)'}
+      </button>
       <div className="row">
         <button className="btn ghost" onClick={() => game?.zoom(-3)}>
           Zoom in

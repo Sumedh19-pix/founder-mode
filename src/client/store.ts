@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 import type { Company, LeaderRow, NewsItem, Player } from '../shared/model'
 import type { CharSummary } from '../shared/protocol'
 import type { NpcProfile } from '../worlds/sf/npcs'
+import type { Poi } from '../worlds/sf/minimap'
 
 export interface ChatLine {
   from: string
@@ -88,10 +89,24 @@ export interface UiState {
   /** A short timelapse on screen: a night's sleep, or a stretch of building. */
   timelapse: { kind: 'work' | 'sleep'; t: number; hours: number; note: string } | null
   /** The coding mini-game open now, if any. */
-  minigame: { version: number; kind: number } | null
-  /** The side map: the area in coarse cells, the player, and the mission markers. */
-  minimap: { w: number; h: number; step: number; cells: number[]; px: number; py: number; markers: { x: number; y: number; label: string; color: string }[]; area: string } | null
+  minigame: { version: number; kind: number; progress: number; needed: number } | null
+  /** The side map: where the player is and faces, and the one current mission target. */
+  minimap: {
+    /** Player tile and facing (0 down, 1 left, 2 right, 3 up). */
+    px: number
+    py: number
+    dir: number
+    /** The mission target in map pixels, with the distance in metres and a direction hint. */
+    target: { x: number; y: number; label: string; meters: number; dir: string } | null
+    area: string
+    /** Places marked on the map: home, coworking, hire spots, marketing, food, jobs, banks, investors. */
+    pois: Poi[]
+    /** The outdoor region the player is in, for the full-screen map. */
+    region: string
+  } | null
   minimapOpen: boolean
+  /** The full-screen interactive city map. */
+  mapOpen: boolean
   /** The two friends, in key order: 1 is the first, 2 the second. */
   party: { n: number; name: string }[]
   /** A full-screen curtain. An empty string is a plain fade with no words. */
@@ -126,11 +141,12 @@ let state: UiState = {
   minigame: null,
   minimap: null,
   minimapOpen: true,
+  mapOpen: false,
   party: [],
   fade: null,
   ride: null,
   chatOpen: false,
-  touch: typeof window !== 'undefined' && 'ontouchstart' in window,
+  touch: typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0),
 }
 
 const subs = new Set<() => void>()
@@ -164,4 +180,4 @@ export function toast(text: string, kind: Toast['kind'] = 'info'): void {
 }
 
 /** True while a menu, dialog or text box should own the keyboard. */
-export const uiBusy = () => !!(state.dialog || state.phone || state.panel || state.chatOpen || state.fade || state.minigame)
+export const uiBusy = () => !!(state.dialog || state.phone || state.panel || state.chatOpen || state.fade || state.minigame || state.mapOpen)

@@ -33,6 +33,20 @@ export function Minigame() {
             ×
           </button>
         </div>
+        <div className="mg-progress">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <span className="small">
+              Progress: {Math.round((mg.progress / Math.max(0.01, mg.needed)) * 100)}%
+            </span>
+            <span className="small muted">
+              {Math.floor(mg.progress)} / {mg.needed} dev-days
+            </span>
+          </div>
+          <div className="bar">
+            <i style={{ width: `${Math.max(0, Math.min(100, (mg.progress / Math.max(0.01, mg.needed)) * 100))}%`, background: '#5fd28a' }} />
+          </div>
+          <div className="small muted">A clean round adds the most progress. The bar updates after this round.</div>
+        </div>
         <Board key={`${mg.version}-${mg.kind}`} kind={kind} />
       </div>
     </div>

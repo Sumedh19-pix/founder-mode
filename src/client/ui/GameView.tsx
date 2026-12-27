@@ -4,6 +4,7 @@ import { paintPortrait } from '../../engine/art/people'
 import { levelOf } from '../../shared/model'
 import { chapterOf, currentStep } from '../../worlds/sf/story'
 import { BOSSES } from '../../worlds/sf/storymode'
+import { LOW_CASH, LOW_CASH_HINT } from '../../worlds/sf/gigs'
 import { audio } from '../audio'
 import { Game, money, report, wornLook } from '../game'
 import { net } from '../net'
@@ -12,13 +13,17 @@ import { Panels } from './Panels'
 import { Phone } from './Phone'
 import { StatsPanel } from './Story'
 import { SideMap } from './SideMap'
+import { CityMap } from './CityMap'
 import { Minigame } from './Minigame'
+import { phoneAlerts } from '../notifications'
+import { opportunityGuide } from '../guide'
 
 export let game: Game | null = null
 
 export function GameView() {
   const ref = useRef<HTMLCanvasElement>(null)
   const me = useUi((s) => s.me)
+  const touch = useUi((s) => s.touch)
   useEffect(() => {
     if (!ref.current) return
     const g = new Game(ref.current)
@@ -37,7 +42,7 @@ export function GameView() {
     }
   }, [me?.id])
   return (
-    <div className="game">
+    <div className={touch ? 'game touch' : 'game'}>
       <canvas ref={ref} className="world" />
       <Hud />
       <Toasts />
@@ -45,6 +50,7 @@ export function GameView() {
       <Dialog />
       <Phone />
       <SideMap />
+      <CityMap />
       <Minigame />
       <ChapterCard />
       <Sound />
@@ -73,7 +79,9 @@ function Hud() {
   const ride = useUi((s) => s.ride)
   const touch = useUi((s) => s.touch)
   const online = useUi((s) => s.online)
+  const mm = useUi((s) => s.minimap)
   if (!me) return null
+  const alerts = phoneAlerts({ me, co, clock, target: mm?.target ?? null, pois: mm?.pois, px: mm?.px, py: mm?.py })
   const { index, step } = currentStep(me, co)
   const chapter = chapterOf(index)
   const missionNo = index - chapter.from + 1
@@ -92,6 +100,27 @@ function Hud() {
           <div className="hint" style={{ marginTop: 4, color: '#c8c3e6' }}>
             💡 {step.hint}
           </div>
+          {step.guide?.length > 0 && (
+            <ol className="guide-list small">
+              {step.guide.map((g, i) => (
+                <li key={i}>{g}</li>
+              ))}
+              {opportunityGuide(step.id, mm).map((g, i) => (
+                <li key={`opp-${i}`}>{g}</li>
+              ))}
+            </ol>
+          )}
+          {step.guide?.length === 0 && opportunityGuide(step.id, mm).map((g, i) => (
+            <div key={`opp-${i}`} className="hint small" style={{ marginTop: 4, color: '#c8c3e6' }}>
+              💡 {g}
+            </div>
+          ))}
+          {mm?.target && (
+            <div className="hint goal-target">
+              ! {mm.target.label} · {mm.target.meters} m · {mm.target.dir === 'here' ? 'you are here' : `head ${mm.target.dir}`}
+            </div>
+          )}
+          {me.cash < LOW_CASH && <div className="hint low-cash">💸 {LOW_CASH_HINT}</div>}
         </div>
         <div className="box stats">
           <div className="stat-row">
@@ -145,19 +174,22 @@ function Hud() {
         </div>
       )}
       <Timelapse />
-      {work && !timelapse && (
-        <div className="box work">
+      {work && (
+        <div className={`box work${timelapse ? ' over-timelapse' : ''}`}>
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <span>
-              Building v{work.version} · {Math.round((work.progress / Math.max(0.01, work.needed)) * 100)}%
+              {work.progress === 0 && work.version > 1 ? `v${work.version - 1} shipped! Building v${work.version}` : `Building v${work.version}`} · {Math.round((work.progress / Math.max(0.01, work.needed)) * 100)}%
             </span>
             <span className="muted small">Eng lv {levelOf(me.xp.engineering)}</span>
           </div>
           <Bar v={(work.progress / Math.max(0.01, work.needed)) * 100} color="#5fd28a" />
+          <div className="small muted">
+            {Math.floor(work.progress)} / {work.needed} dev-days
+          </div>
         </div>
       )}
       <Chat />
-      <div className="dock">
+      {!touch && <div className="dock">
         {ride && (
           <button className="btn ghost" onClick={() => game?.endRide()}>
             Park the {ride}
@@ -167,17 +199,17 @@ function Hud() {
           Story
           {bossReady && <span className="badge">!</span>}
         </button>
-        <button className="btn ghost" onClick={() => setUi((s) => ({ minimapOpen: !s.minimapOpen }))} title="Toggle the side map (N)">
+        <button className="btn ghost" onClick={() => setUi((s) => ({ mapOpen: !s.mapOpen, phone: null }))} title="Open the full city map (N)">
           Map
         </button>
         <button className="btn ghost" onClick={() => void game?.saveGame()}>
           Save
         </button>
-        <button className="btn" onClick={() => setUi({ phone: 'home' })} style={{ position: 'relative' }}>
+        <button className="btn" onClick={() => setUi({ phone: 'home', mapOpen: false })} style={{ position: 'relative' }}>
           📱 Phone
-          {offers > 0 && <span className="badge">{offers}</span>}
+          {offers + alerts.length > 0 && <span className="badge">{offers + alerts.length}</span>}
         </button>
-      </div>
+      </div>}
       {touch && <Touch />}
     </>
   )
@@ -185,6 +217,7 @@ function Hud() {
 
 function Timelapse() {
   const tl = useUi((s) => s.timelapse)
+  const work = useUi((s) => s.work)
   if (!tl) return null
   const dark = Math.sin(Math.PI * tl.t) * (tl.kind === 'sleep' ? 1 : 0.8)
   const ticks =
@@ -212,6 +245,16 @@ function Timelapse() {
         <div className="tl-tick" key={idx}>
           {ticks[idx]}
         </div>
+        {tl.kind === 'work' && work && (
+          <div className="tl-progress">
+            <span className="small">
+              Building v{work.version} · {Math.round((work.progress / Math.max(0.01, work.needed)) * 100)}%
+            </span>
+            <div className="bar">
+              <i style={{ width: `${Math.max(0, Math.min(100, (work.progress / Math.max(0.01, work.needed)) * 100))}%`, background: '#5fd28a' }} />
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -228,7 +271,7 @@ function Touch() {
       const y = (e.clientY - r.top - r.height / 2) / (r.height / 2)
       const len = Math.max(1, Math.hypot(x, y))
       if (game) game.input.stick = { x: x / len, y: y / len }
-      if (knob.current) knob.current.style.transform = `translate(${(x / len) * 35}px, ${(y / len) * 35}px)`
+      if (knob.current) knob.current.style.transform = `translate(${(x / len) * r.width * 0.28}px, ${(y / len) * r.width * 0.28}px)`
     }
     const up = () => {
       if (game) game.input.stick = { x: 0, y: 0 }
@@ -242,15 +285,41 @@ function Touch() {
     el.addEventListener('pointerup', up)
     el.addEventListener('pointercancel', up)
   }, [])
+  const hidden = useUi((s) => !!(s.dialog || s.phone || s.panel || s.mapOpen || s.minigame || s.fade))
   return (
-    <>
+    <div className={hidden ? 'touch-ui off' : 'touch-ui'}>
       <div className="joystick" ref={ref}>
         <i ref={knob} />
       </div>
-      <button className="btn action-btn" onClick={() => game?.interact()}>
-        E
-      </button>
-    </>
+      <div className="touch-menu">
+        <button className="touch-btn small" onClick={() => setUi({ panel: { kind: 'story' } })}>
+          Story
+        </button>
+        <button className="touch-btn small" onClick={() => setUi({ mapOpen: true, phone: null })}>
+          Map
+        </button>
+        <button className="touch-btn small" onClick={() => setUi({ phone: 'home', mapOpen: false })}>
+          Phone
+        </button>
+        <button className="touch-btn small" onClick={() => void game?.saveGame()}>
+          Save
+        </button>
+      </div>
+      <div className="touch-right">
+        <button className="touch-btn talk t2" title="Talk to friend 2" onClick={() => game?.input.press('Digit2')}>
+          <b>2</b>
+          <span>Talk</span>
+        </button>
+        <button className="touch-btn talk t1" title="Talk to friend 1" onClick={() => game?.input.press('Digit1')}>
+          <b>1</b>
+          <span>Talk</span>
+        </button>
+        <button className="touch-btn use" title="Use" onClick={() => game?.interact()}>
+          <b>E</b>
+          <span>Use</span>
+        </button>
+      </div>
+    </div>
   )
 }
 

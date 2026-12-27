@@ -12,11 +12,13 @@ import { buildCity, type Building } from '../src/worlds/sf/city'
 import { buildingById, districtIdByName, regionFor } from '../src/worlds/sf/regions'
 import { AMAZIN_CATALOG, DELIVERY_FEE, DELIVERY_MENU, itemDef, TRANSIT } from '../src/worlds/sf/items'
 import { getMap, type MapContext, type UnitState } from '../src/worlds/sf/maps'
+import { evaluateHire, evaluateInvest, pitchQuality, PITCH_MIN_QUALITY, firstInvestAmount, fairInvestValuation, improvedInvestOffer } from '../src/worlds/sf/spots'
 import { generateNpc, type NpcProfile } from '../src/worlds/sf/npcs'
 import { chapterOf, companions, currentStep } from '../src/worlds/sf/story'
-import { answerBoss, bossById, choose, decisionById, decisionOpen, endingFor, fillFriend, friendAssist, newStats, startBoss } from '../src/worlds/sf/storymode'
+import { answerBoss, applyStats, bossById, choose, decisionById, decisionOpen, endingFor, fillFriend, friendAssist, newStats, startBoss } from '../src/worlds/sf/storymode'
+import { QUICK_LOAN, gigById } from '../src/worlds/sf/gigs'
 import { crowdDistrict, crowdIn, npcFromKey, roomEmployer, type Scouted } from '../src/worlds/sf/people'
-import { addProgress, applyDeal, dealId, fairPostMoney, founderWorkHour, ipoGaps, newCompany, valuationOf, type WorkPlace } from '../src/worlds/sf/sim'
+import { addProgress, applyDeal, dealId, founderWorkHour, ipoGaps, newCompany, valuationOf, type WorkPlace } from '../src/worlds/sf/sim'
 import { unitDirectory } from '../src/worlds/sf/units'
 import { aiAvailable } from './ai'
 import { findPerson, judge, judgeIdea, type NpcMemory, talk } from './prompts'
@@ -267,6 +269,34 @@ export async function act(w: World, s: Session, p: Player, a: string, args: Args
       w.savePlayer(p)
       w.flush()
       return done(ok(e.title, { ending: e }))
+    }
+    case 'gig': {
+      // A small personal job: pays a little, takes game hours and costs energy.
+      const g = gigById(str(args.job, 30))
+      if (!g) return fail('No such job. Open Phone → Gigs.')
+      if (g.oncePerDay && p.stats.sellGearDay === day) return fail('You already sold old gear today. Come back tomorrow.')
+      if (p.energy < -g.energy) return fail(`You’re too tired for ${g.name.toLowerCase()}. Sleep or eat something first.`)
+      p.cash = Math.round((p.cash + g.pay) * 100) / 100
+      p.energy = clamp(p.energy + g.energy, 0, 100)
+      p.mood = clamp(p.mood + g.mood, 0, 100)
+      p.fullness = clamp(p.fullness - 4, 0, 100)
+      p.clockShift = (p.clockShift ?? 0) + g.hours * GAME_HOUR_MS
+      gainXp(p, g.xp)
+      p.stats.gigs = (p.stats.gigs ?? 0) + 1
+      if (g.oncePerDay) p.stats.sellGearDay = day
+      w.flush()
+      return done(ok(`${g.name}: +${money(g.pay)}. ${g.hours}h of game time gone.`, { pay: g.pay, hours: g.hours }))
+    }
+    case 'quick_loan': {
+      // Cash now, paid for with reputation and a favour. One per game day.
+      if (p.stats.loanDay === day) return fail('The bank already gave you a quick loan today. Try again tomorrow.')
+      p.cash = Math.round((p.cash + QUICK_LOAN.amount) * 100) / 100
+      p.storyStats = applyStats(p.storyStats ?? newStats(), { reputation: QUICK_LOAN.reputation })
+      p.story.flags.favour_owed = true
+      p.stats.loanDay = day
+      p.stats.quickLoans = (p.stats.quickLoans ?? 0) + 1
+      w.flush()
+      return done(ok(`Quick loan: +${money(QUICK_LOAN.amount)}. You owe a favour and ${-QUICK_LOAN.reputation} reputation.`, { amount: QUICK_LOAN.amount }))
     }
     case 'buy': {
       const id = str(args.item, 40)
@@ -745,16 +775,61 @@ export async function act(w: World, s: Session, p: Player, a: string, args: Args
       let deal: Deal | null = null
       let note: string | undefined
       const act = res.action ?? { type: 'none' }
-      if (act.type === 'offer_invest') {
-        if (!npc.investor) note = undefined
+      const saidLower = said.toLowerCase()
+      const strongInvest = /\b(invest|investor|raise|funding|fund|check|round|term sheet|valuation)\b/.test(saidLower)
+      const strongHire = /\b(join|hiring|hire|job|work for|work with|come work|position|role|open to work)\b/.test(saidLower)
+      const investIntent = act.type === 'offer_invest' || (npc.investor !== null && (strongInvest || /\bpitch\b/.test(saidLower))) || (npc.investor === null && strongInvest)
+      const hireIntent = act.type === 'offer_join' || (npc.hire !== null && (strongHire || /\bjoin\b/.test(saidLower))) || (npc.hire === null && strongHire)
+      let handleInvest = npc.investor !== null ? investIntent : investIntent
+      let handleHire = npc.hire !== null ? hireIntent : hireIntent
+      if (npc.investor && npc.hire) {
+        if (strongInvest) { handleInvest = true; handleHire = false }
+        else if (strongHire) { handleHire = true; handleInvest = false }
+      }
+      // A low first offer can be negotiated up to a better second offer.
+      const existingInvest = p.offers.find((o) => o.kind === 'invest' && o.from.key === key && o.expires >= day)
+      const wantsMore = /\b(too low|lowball|counter|more|higher|bump|up the|raise the)\b/.test(saidLower)
+      if (handleInvest && existingInvest && wantsMore && c) {
+        const improved = improvedInvestOffer(existingInvest, npc, c!)
+        if (improved.improved) {
+          deal = { id: dealId(), kind: 'invest', from: { key, name: npc.name, role: npc.title }, amount: improved.amount, terms: improved.terms, note: 'Improved offer after your counter', expires: day + 3, data: res.liedAbout ? { fraud: res.liedAbout } : undefined }
+          note = `${npc.name.split(' ')[0]} came back with a better offer: ${money(improved.amount)} at ${money(improved.terms)} post-money.`
+        } else {
+          note = `${npc.name.split(' ')[0]} says that is already their top cheque of ${money(existingInvest.amount)}.`
+        }
+        handleInvest = false
+      }
+      if (handleInvest) {
+        if (!npc.investor) note = 'They are not an investor. Try a cyan INVESTOR spot on the map.'
         else if (!c) note = 'You need a company before anyone can invest.'
-        else if (!incorporated(c)) note = 'They want to invest, but your company isn’t incorporated yet (City Hall, a law firm, or the Atlas app).'
-        else if (res.interest >= 50) {
-          const [lo, hi] = npc.investor.check
-          const amount = Math.round(clamp(num(act.amount) || (lo + hi) / 2, lo, hi) / 1000) * 1000
-          const fair = fairPostMoney(c)
-          const valuation = Math.round(clamp(num(act.valuation) || fair, fair * 0.6, fair * 1.6) / 50_000) * 50_000
-          deal = { id: dealId(), kind: 'invest', from: { key, name: npc.name, role: npc.title }, amount, terms: Math.max(valuation, amount * 4), note: act.reason ?? 'Investment', expires: day + 3, data: res.liedAbout ? { fraud: res.liedAbout } : undefined }
+        else {
+          const check = evaluateInvest(npc, p, c)
+          if (!check.ok) note = check.reasons.join(' ')
+          else {
+            const quality = pitchQuality(said, npc)
+            if (quality < PITCH_MIN_QUALITY && act.type !== 'offer_invest') {
+              note = `Pitch a little more: mention your real traction and what you need. (Pitch score ${quality}/100, need ${PITCH_MIN_QUALITY}.)`
+            } else {
+              const [lo, hi] = npc.investor.check
+              const amount = Math.round(clamp(num(act.amount) || firstInvestAmount(npc, c), lo, hi) / 1000) * 1000
+              const valuation = fairInvestValuation(npc, c, amount)
+              const terms = Math.max(valuation, amount * 4)
+              deal = { id: dealId(), kind: 'invest', from: { key, name: npc.name, role: npc.title }, amount, terms, note: act.reason ?? 'Investment', expires: day + 3, data: res.liedAbout ? { fraud: res.liedAbout } : undefined }
+            }
+          }
+        }
+      } else if (handleHire) {
+        if (!npc.hire) note = 'They are not looking for work. Try a pink HIRE spot on the map.'
+        else if (!c) note = 'You need a company before anyone can hire.'
+        else {
+          const check = evaluateHire(npc, p, c)
+          if (!check.ok) note = check.reasons.join(' ')
+          else {
+            const ask = npc.hire.salary
+            const salary = Math.round(clamp(num(act.salary) || ask, ask * 0.75, ask * 1.3) / 1000) * 1000
+            const equity = Math.round(clamp(num(act.equity) || 0.5, 0, 6) * 100) / 100
+            deal = { id: dealId(), kind: 'hire', from: { key, name: npc.name, role: npc.title }, amount: salary, terms: equity, note: `Wants to join as ${npc.hire.as}`, expires: day + 3 }
+          }
         }
       } else if (act.type === 'offer_buy') {
         if (!c?.product.launched) note = 'They’d buy, but your product isn’t live yet.'
@@ -766,14 +841,6 @@ export async function act(w: World, s: Session, p: Player, a: string, args: Args
             const amount = Math.round(clamp(num(act.amount) || c.thesis.price, Math.min(c.thesis.price, cap) * 0.3, Math.max(c.thesis.price * 0.3, Math.min(cap, c.thesis.price * 2.5))))
             deal = { id: dealId(), kind: 'buy', from: { key, name: npc.name, role: npc.title }, amount, terms: 0, note: act.reason ?? 'Customer', expires: day + 3, data: res.liedAbout ? { fraud: res.liedAbout } : undefined }
           }
-        }
-      } else if (act.type === 'offer_join' && npc.hire) {
-        if (!c) note = 'They’d join, but you don’t have a company yet.'
-        else {
-          const ask = npc.hire.salary
-          const salary = Math.round(clamp(num(act.salary) || ask, ask * 0.75, ask * 1.3) / 1000) * 1000
-          const equity = Math.round(clamp(num(act.equity) || 0.5, 0, 6) * 100) / 100
-          deal = { id: dealId(), kind: 'hire', from: { key, name: npc.name, role: npc.title }, amount: salary, terms: equity, note: `Wants to join as ${npc.hire.as}`, expires: day + 3 }
         }
       } else if (act.type === 'intro') {
         const desc = str(act.introTo, 120)
@@ -792,7 +859,7 @@ export async function act(w: World, s: Session, p: Player, a: string, args: Args
         note = 'Security walks you out.'
       }
       if (deal) {
-        p.offers = p.offers.filter((o) => o.expires >= day).concat(deal)
+        p.offers = p.offers.filter((o) => o.expires >= day && !(o.from.key === key && o.kind === deal.kind)).concat(deal)
         memory.deals.push(`${deal.kind} offered`)
       }
       w.saveMemory(owner, key, memory)

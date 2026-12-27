@@ -16,6 +16,7 @@ import { landmark } from './art/landmarks'
 import { buildCity, type Building, type City } from './city'
 import { buildingById, regionFor } from './regions'
 import { eventAt } from './events'
+import { isHiringSpot, isInvestorSpot, spotRoster } from './spots'
 import { buildInterior, UNIT_SIZES, UNIT_STYLE } from './interiors'
 import { objectKind } from './objects'
 import { type UnitInfo, unitDirectory, unitsOf } from './units'
@@ -105,7 +106,8 @@ function buildingFloor(b: Building, floor: number, ctx: MapContext): GameMap | n
     else layout = b.kind === 'hotel' ? 'apartment_hall' : 'office_floor'
     unitDoors = here.map((u) => ({ to: u.id, label: `${u.label}${u.npc ? ` · ${u.occupant}` : tenantLabel(ctx.unit(u.id))}` }))
   }
-  const staffSalt = layout === 'office_floor' || layout === 'apartment_hall' ? 'staff' : String(ctx.day)
+  const dailySpot = floor === 0 && (isHiringSpot(b) || isInvestorSpot(b))
+  const staffSalt = dailySpot ? String(ctx.day) : layout === 'office_floor' || layout === 'apartment_hall' ? 'staff' : String(ctx.day)
   const r = buildInterior(layout, mapId, { floors, unitDoors, company: b.company?.name })
   if (floor === 0) {
     const out = streetExit(b)
@@ -129,7 +131,7 @@ function buildingFloor(b: Building, floor: number, ctx: MapContext): GameMap | n
       const sy = 3 + ((i * 3) % Math.max(2, r.h - 5))
       if (r.free(sx, sy)) r.spot(sx, sy, 'stand', (i % 4) as 0)
     }
-  r.people(mapId, floor === 0 ? (ev ? [...b.people, ...ev.people] : b.people) : layout === 'office_floor' ? [['employee', 8], ['manager', 1], ['executive', 1]] : layout === 'jail' ? [['guard', 1]] : [['resident', 1]], staffSalt)
+  r.people(mapId, floor === 0 ? (ev ? [...(spotRoster(b) ?? b.people), ...ev.people] : (spotRoster(b) ?? b.people)) : layout === 'office_floor' ? [['employee', 8], ['manager', 1], ['executive', 1]] : layout === 'jail' ? [['guard', 1]] : [['resident', 1]], staffSalt)
   if (floor === 0 && b.id === 'yap') r.spawn = { x: 7, y: 9 }
   const area = floor > 0 ? `${b.name}, floor ${floor + 1}` : b.name
   return r.build(mapId, b.name, { area, world: { map: b.map, x: b.door?.x ?? b.x, y: b.door?.y ?? b.y }, data: { building: b.id, floor, floors, kind: b.kind, company: b.company?.name, event: ev?.name } })
@@ -258,6 +260,7 @@ function sfo(): GameMap {
   const r = new Room(30, 16, { wall: 'glass', wallColor: '#dfe8ee', floor: FLOOR.terrazzo, windows: 3, view: 'sky' })
   r.onWall('departure_board', 4, 0, { line: 'sfo' })
   r.onWall('departure_board', 22, 0, { line: 'sfo' })
+  r.onWall('menu_board', 8, 0)
   r.put('luggage_carousel', 3, 5, 4, 2)
   r.put('luggage_carousel', 9, 5, 4, 2)
   for (let x = 16; x < 28; x += 4) r.put('airport_seating', x, 5, 3, 1)

@@ -50,6 +50,35 @@ export function makeActor(id: string, name: string, look: Look, x: number, y: nu
 
 export const tileOf = (a: Actor): [number, number] => [Math.floor(a.x / TILE), Math.floor(a.y / TILE)]
 
+/** True when the feet hitbox fits wholly on open floor at (x, y). */
+function fitsOpen(map: GameMap, x: number, y: number): boolean {
+  const x0 = Math.floor((x - HALF_W) / TILE)
+  const x1 = Math.floor((x + HALF_W) / TILE)
+  const y0 = Math.floor((y - HALF_H) / TILE)
+  const y1 = Math.floor((y + HALF_H) / TILE)
+  for (let ty = y0; ty <= y1; ty++)
+    for (let tx = x0; tx <= x1; tx++) if (cellAt(map, tx, ty) !== Cell.Open) return false
+  return true
+}
+
+/**
+ * The nearest open tile to (x, y), as a pixel spot for the feet. Used when standing up from a seat
+ * and when loading a save: a player inside a solid tile (a desk, a wall) is moved back out.
+ */
+export function standSpot(map: GameMap, x: number, y: number): [number, number] | null {
+  const tx = Math.floor(x / TILE)
+  const ty = Math.floor(y / TILE)
+  for (let r = 0; r <= 10; r++)
+    for (let dy = -r; dy <= r; dy++)
+      for (let dx = -r; dx <= r; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue
+        const cx = (tx + dx) * TILE + TILE / 2
+        const cy = (ty + dy) * TILE + TILE / 2 + 4
+        if (fitsOpen(map, cx, cy)) return [cx, cy]
+      }
+  return null
+}
+
 function blocked(map: GameMap, a: Actor, x: number, y: number): boolean {
   if (a.ghost) return false
   const x0 = Math.floor((x - HALF_W) / TILE)

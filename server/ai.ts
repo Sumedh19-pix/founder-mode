@@ -37,9 +37,11 @@ const TIMEOUT_MS = 25_000
 
 function lanes(): Lane[] {
   const out: Lane[] = []
-  const fb = process.env.FREEBUFF_API_KEY
+  // In the browser (offline app build) there is no process env, so there are no model keys.
+  const env = (typeof process !== 'undefined' ? process.env : {}) as Record<string, string | undefined>
+  const fb = env.FREEBUFF_API_KEY
   if (fb) out.push({ name: 'freebuff', url: FREEBUFF_URL, key: fb, model: 'deepseek-v4.1-flash', price: { miss: 0.165, hit: 0.0033, out: 0.66 } })
-  const ds = process.env.DEEPSEEK_API_KEY
+  const ds = env.DEEPSEEK_API_KEY
   if (ds) out.push({ name: 'deepseek', url: DEEPSEEK_URL, key: ds, model: 'deepseek-chat', price: { miss: 0.27, hit: 0.07, out: 1.1 } })
   return out
 }

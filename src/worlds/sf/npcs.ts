@@ -339,6 +339,17 @@ export function generateNpc(key: string, ctx: NpcContext): NpcProfile {
       hire = { open: r.chance(0.25), salary: roundTo(r.range(150_000, 260_000), 5000), as: r.pick(['engineer', 'product', 'sales']) }
       break
     }
+    case 'candidate': {
+      const big = r.pick(BIG_TECH)
+      employer = big.name
+      industry = big.industry
+      const as = r.pick(['engineer', 'product', 'sales', 'design', 'marketing', 'ops'] as const)
+      const asTitles = { engineer: 'Software Engineer', product: 'Product Manager', sales: 'Account Executive', design: 'Product Designer', marketing: 'Growth Marketer', ops: 'Operations Lead' }
+      title = `${asTitles[as]} at ${employer}`
+      seniority = r.weighted([[0, 6], [1, 3]])
+      hire = { open: true, salary: roundTo([80_000, 110_000][seniority]! * r.range(0.9, 1.1), 5000), as }
+      break
+    }
     case 'student': {
       industry = r.chance(0.7) ? 'ai' : r.pick(['biotech', 'robotics', 'climate', 'fintech'])
       title = r.pick(['PhD student in CS at Stanfurd', 'CS undergrad at Stanfurd (thinking of dropping out)', 'MBA student at Stanfurd GSB', 'Robotics PhD at Stanfurd', 'Bioengineering grad student at Stanfurd'])

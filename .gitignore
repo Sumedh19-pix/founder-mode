@@ -26,3 +26,6 @@ window.json
 .DS_Store
 *.log
 .freebuff/
+
+# Android build artifacts
+*.apk

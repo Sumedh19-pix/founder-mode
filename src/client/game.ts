@@ -2,7 +2,7 @@
 // front of you to talk to or use, rides scooters and Waymores and trains, and draws it all.
 // Money and stats live on the server; this file asks for them through `net`.
 
-import { type Actor, followPath, makeActor, moveActor, say, tileOf } from '../engine/actors'
+import { type Actor, followPath, makeActor, moveActor, say, standSpot, tileOf } from '../engine/actors'
 import { Input } from '../engine/input'
 import { hash01, hashStr } from '../engine/math'
 import { findPath } from '../engine/path'
@@ -20,7 +20,9 @@ import { FOUNDERS, founder as founderProfile, type NpcProfile } from '../worlds/
 import { FOUNDER_LINES, FOUNDER_META, PARTY_CHOICES, PARTY_TALK, founderMeta, type FounderId, type PartySituation } from '../worlds/sf/founders'
 import { objectKind } from '../worlds/sf/objects'
 import { ambientLine, type Bias, crowdDistrict, crowdIn, npcFromKey, roomEmployer } from '../worlds/sf/people'
+import { cityPois, compassDir, distanceMeters } from '../worlds/sf/minimap'
 import { currentStep } from '../worlds/sf/story'
+import { resolveMissionTarget } from '../worlds/sf/targets'
 import { DECISIONS, decided, decisionById } from '../worlds/sf/storymode'
 import { unitDirectory } from '../worlds/sf/units'
 import { net } from './net'
@@ -88,9 +90,9 @@ export class Game {
   private sitting: Placed | null = null
   private workTimer: ReturnType<typeof setInterval> | null = null
   private swimSince = 0
-  target: { x: number; y: number; label: string } | null = null
-  /** A marker the player clicked on the side map: the arrow points here until they arrive. */
-  private pinned: { x: number; y: number; label: string; map: string } | null = null
+  target: { x: number; y: number; label: string; at?: string } | null = null
+  /** The last target we told the player they arrived at, so the hint shows once per place. */
+  private arrivedKey = ''
   private stepTick = 0
   private crowdTick = 0
   private ambientTick = 0
@@ -135,6 +137,7 @@ export class Game {
     this.me.tagColor = founderColor(p.founder)
     this.loadSeen()
     audio.attach()
+    audio.setScreen('game')
     this.traffic = new Traffic(p.look)
     this.renderer.resize()
     this.enter(p.pos.map, p.pos.x, p.pos.y)
@@ -156,7 +159,7 @@ export class Game {
   stop(): void {
     this.running = false
     this.stopWork()
-    audio.setTheme('none')
+    audio.setScreen('loading')
   }
 
   // ---------------------------------------------------------------- server messages
@@ -250,7 +253,6 @@ export class Game {
     this.renderer.setMap(map, drawablesFor(map))
     // A short curtain between maps: no hard cut, no flash of the old place.
     if (previous && previous !== map.id) {
-      this.pinned = null
       setUi({ fade: '' })
       window.setTimeout(() => {
         if (getUi().fade === '') setUi({ fade: null })
@@ -260,12 +262,12 @@ export class Game {
       x = map.spawn.x * TILE + TILE / 2
       y = map.spawn.y * TILE + TILE / 2 + 4
     }
-    // Arriving outside must never put the player inside a building or a wall.
-    if (map.outdoor && cellAt(map, Math.floor(x / TILE), Math.floor(y / TILE)) !== Cell.Open) {
-      const spot = this.openNear(Math.floor(x / TILE), Math.floor(y / TILE))
+    // Arriving or loading must never put the player inside a building, a wall or a desk.
+    if (cellAt(map, Math.floor(x / TILE), Math.floor(y / TILE)) !== Cell.Open) {
+      const spot = standSpot(map, x, y)
       if (spot) {
-        x = spot[0] * TILE + TILE / 2
-        y = spot[1] * TILE + TILE / 2 + 4
+        x = spot[0]
+        y = spot[1]
       }
     }
     this.me.x = x
@@ -312,7 +314,7 @@ export class Game {
     setUi({ area: district })
     this.syncParty()
     if (previous !== map.id) this.placeParty()
-    audio.setTheme(map.outdoor ? 'city' : map.id === 'sfo' ? 'sfo' : 'indoor')
+    audio.setWorld(map.outdoor, worldTime(this.gameNow()).hour)
     this.firstLook(map.id)
     this.sendPos(true)
     if (map.data?.event && !keepNpcs) {
@@ -321,22 +323,35 @@ export class Game {
     }
   }
 
-  /** Finds the nearest open tile for an arrival point. */
-  private openNear(tx: number, ty: number): [number, number] | null {
-    for (let r = 1; r <= 10; r++)
-      for (let dy = -r; dy <= r; dy++)
-        for (let dx = -r; dx <= r; dx++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue
-          if (cellAt(this.map, tx + dx, ty + dy) === Cell.Open) return [tx + dx, ty + dy]
-        }
-    return null
+  /** True while a friend waits at SFO for the first hello: they stay put until greeted. */
+  private friendWaiting(id: string): boolean {
+    if (this.map?.id !== 'sfo') return false
+    const step = currentStep(this.player, this.company).step
+    if (step.id !== 'bags' && step.id !== 'say_hi') return false
+    return !this.player.story.flags[`met_${id}`]
+  }
+
+  /** Where a friend stands in the arrivals hall until you say hi: right of the carousel. */
+  private friendWaitSpot(i: number): { x: number; y: number } {
+    return { x: (7 + (i % 2)) * TILE + TILE / 2, y: 7 * TILE + TILE / 2 + 4 }
   }
 
   /** After a door, train or map change, the friends stand by the player again. */
   private placeParty(): void {
     const n = this.party.size
     let i = 0
-    for (const p of this.party.values()) {
+    for (const [id, p] of this.party) {
+      if (this.friendWaiting(id)) {
+        const wait = this.friendWaitSpot(i)
+        p.actor.x = wait.x
+        p.actor.y = wait.y
+        p.actor.path = undefined
+        p.actor.moving = false
+        p.path = null
+        p.nextPath = 0
+        i++
+        continue
+      }
       this.partySpotInto(i, n)
       i++
       const open = cellAt(this.map, Math.floor(this.spotX / TILE), Math.floor(this.spotY / TILE)) === Cell.Open
@@ -453,6 +468,14 @@ export class Game {
         p = { actor: a, path: null, nextPath: 0, stuckSince: 0 }
         this.party.set(c.id, p)
       }
+      if (this.friendWaiting(c.id)) {
+        const wait = this.friendWaitSpot(i)
+        p.actor.x = wait.x
+        p.actor.y = wait.y
+        p.actor.path = undefined
+        p.actor.moving = false
+        p.path = null
+      }
       p.actor.look = c.look
       i++
     }
@@ -491,8 +514,15 @@ export class Game {
   private followParty(dt: number, now: number): void {
     const n = this.party.size
     let i = 0
-    for (const p of this.party.values()) {
+    for (const [id, p] of this.party) {
       const a = p.actor
+      if (this.friendWaiting(id)) {
+        a.moving = false
+        a.path = undefined
+        p.path = null
+        i++
+        continue
+      }
       this.partySpotInto(i, n)
       i++
       let spotX = this.spotX
@@ -763,9 +793,9 @@ export class Game {
     }
     this.renderer.follow(this.me.x, this.me.y, dt)
     if (!busy && this.input.took('KeyE', 'Space', 'Enter')) this.interact()
-    if (!busy && this.input.took('KeyP', 'Tab')) setUi({ phone: 'home' })
-    if (!busy && this.input.took('KeyM')) setUi({ phone: 'map' })
-    if (!busy && this.input.took('KeyN')) setUi((s) => ({ minimapOpen: !s.minimapOpen }))
+    if (!busy && this.input.took('KeyP', 'Tab')) setUi({ phone: 'home', mapOpen: false })
+    if (!busy && this.input.took('KeyM')) setUi({ phone: 'map', mapOpen: false })
+    if (!busy && this.input.took('KeyN')) setUi((s) => ({ mapOpen: !s.mapOpen, phone: null }))
     if (!busy && this.input.took('KeyT')) setUi({ chatOpen: true })
     if (!busy && this.input.took('KeyV')) this.toggleOwnVehicle()
     if (!busy && this.input.took('Escape')) setUi({ panel: { kind: 'pause' } })
@@ -916,7 +946,13 @@ export class Game {
 
   /** The thing the player would use: someone to talk to, an object, a door to knock on. */
   currentInteraction(): Interaction | null {
-    // People first: anyone a step in front.
+    // A story choice opens anywhere in the right place, so E makes the choice when you arrive.
+    const here = this.storyMoment()
+    if (here) return { label: `Decide: ${here.title}`, run: () => setUi({ panel: { kind: 'story', focus: here.id } }) }
+    // At the Longterm Exchange on the last mission, E at the counter rings the IPO bell.
+    if (this.map.id === 'b:ltse:0' && currentStep(this.player, this.company).step.id === 'ring_bell')
+      return { label: 'Ring the IPO bell', run: () => this.ringIpo() }
+    // People next: anyone a step in front.
     const [fx, fy] = this.facing()
     let best: Actor | null = null
     let bestD = 44
@@ -939,8 +975,6 @@ export class Game {
     }
     for (const a of this.peers.values())
       if (Math.hypot(a.x - ahead.x, a.y - ahead.y) < 40) return { label: `Wave at ${a.name}`, run: () => this.wave(a) }
-    const here = this.storyMoment()
-    if (here) return { label: `Decide: ${here.title}`, run: () => setUi({ panel: { kind: 'story', focus: here.id } }) }
     return this.interactionAt(fx, fy) ?? this.interactionAt(...tileOf(this.me))
   }
 
@@ -995,6 +1029,13 @@ export class Game {
     const b = this.buildingHere()
     const name = k.name
     if (o.kind === 'luggage_carousel') return { label: 'Grab your bag', run: () => this.grabBag() }
+    // The SFO coffee shop and any cafe counter are real shops: E opens the menu.
+    if (o.kind === 'coffee_counter' && (this.map.id === 'sfo' || (b?.sells.length ?? 0) > 0))
+      return { label: this.map.id === 'sfo' ? 'Buy coffee (SFO Coffee)' : 'Buy coffee', run: () => this.openShop() }
+    if (o.kind === 'reception_desk') {
+      if (b?.id === 'ltse' || b?.kind === 'exchange') return { label: 'Ring the IPO bell', run: () => this.ringIpo() }
+      if ((b?.sells.length ?? 0) > 0) return { label: b!.kind === 'city_hall' ? 'Talk to the city clerk' : 'Talk to reception', run: () => this.openShop() }
+    }
     if (o.data?.forRent) return { label: 'Read the "For rent" sign', run: () => setUi({ panel: { kind: 'unit', unit: this.map.id } }) }
     if (o.data?.elevator || o.kind === 'elevator')
       return { label: 'Call the elevator', run: () => setUi({ panel: { kind: 'elevator', building: b?.id ?? '', floors: Number(this.map.data?.floors ?? 1), current: Number(this.map.data?.floor ?? 0) } }) }
@@ -1050,7 +1091,21 @@ export class Game {
       return
     }
     const it = this.currentInteraction()
-    it?.run()
+    if (it) {
+      it.run()
+      return
+    }
+    // E on a mission target with nothing in reach: say what is missing and what to do.
+    const { step } = currentStep(this.player, this.company)
+    const tg = this.target
+    const line = tg?.at ?? step.at
+    if (line && tg && Math.hypot(tg.x - this.me.x, tg.y - this.me.y) <= 2.6 * TILE)
+      toast(`Nothing happened here. ${line}`, 'info')
+  }
+
+  /** Ring the IPO bell at the Longterm Exchange; the reply says what is still missing. */
+  private ringIpo(): void {
+    void net.act('ipo').then((r) => report(r))
   }
 
   // ---------------------------------------------------------------- doing things
@@ -1086,8 +1141,14 @@ export class Game {
   private standUp(): void {
     this.sitting = null
     this.me.pose = 'walk'
-    this.me.y += 14
     this.stopWork()
+    // Step out to the nearest open tile: a desk sits behind the player, so moving down would
+    // put the player inside the desk tile and lock all movement.
+    const spot = standSpot(this.map, this.me.x, this.me.y)
+    if (spot) {
+      this.me.x = spot[0]
+      this.me.y = spot[1]
+    }
   }
 
   private openSitMenu(): void {
@@ -1124,7 +1185,8 @@ export class Game {
     const b = this.buildingHere()
     if (b?.kind === 'coworking' && !this.player.memberships.desk_day && !this.player.memberships.desk_month) return toast('This is a members-only desk. Buy a day pass at the front desk.', 'bad')
     this.stopWork()
-    setUi({ minigame: { version: this.company.product.version + 1, kind: Math.floor(Math.random() * 5) } })
+    const pr = this.company.product
+    setUi({ minigame: { version: pr.version + 1, kind: Math.floor(Math.random() * 5), progress: pr.progress, needed: pr.needed } })
   }
 
   cancelMinigame(): void {
@@ -1140,11 +1202,14 @@ export class Game {
     const d = r.data as { progress: number; needed: number; version: number; days?: number; hours?: number }
     say(this.me, workLine(this.company), performance.now(), 2.5)
     toast(s >= 0.8 ? 'Clean round. Big progress.' : s >= 0.4 ? 'Round done. Some progress.' : 'Sloppy round. A little progress.', s >= 0.8 ? 'good' : 'info')
-    void this.timeLapse('work', d.hours || 6, s >= 0.8 ? 'Clean build round…' : 'Building…')
     setUi({ work: { active: true, ...d } })
-    setTimeout(() => {
-      if (getUi().work && getUi().work!.progress === d.progress) setUi({ work: null })
-    }, 4000)
+    void this.timeLapse('work', d.hours || 6, s >= 0.8 ? 'Clean build round…' : 'Building…').then(() => {
+      // Keep the progress bar up for a few seconds after the timelapse so the result is clear.
+      setTimeout(() => {
+        const w = getUi().work
+        if (w && w.progress === d.progress && w.version === d.version) setUi({ work: null })
+      }, 6000)
+    })
   }
 
   stopWork(): void {
@@ -1218,7 +1283,7 @@ export class Game {
       toast('Nothing for sale here.', 'info')
       return
     }
-    setUi({ panel: { kind: 'shop', title: b?.name ?? 'Shop', items } })
+    setUi({ panel: { kind: 'shop', title: this.map.id === 'sfo' ? 'SFO Coffee' : b?.name ?? 'Shop', items } })
   }
 
   private stairs(dir: number): void {
@@ -1604,59 +1669,37 @@ export class Game {
     const area = this.map.outdoor ? this.regionHere()?.districtAt(this.me.x / TILE, this.me.y / TILE)?.name ?? this.map.name : this.map.area ?? this.map.name
     const it = uiBusy() || this.drive ? null : this.sitting ? 'Sitting — E for options, move to stand' : this.currentInteraction()?.label ?? null
     const party = this.partyIds().map((id, i) => ({ n: i + 1, name: founderMeta(id)?.name ?? id }))
-    setUi({ clock: t.label, area, prompt: it, party, minimap: this.computeMinimap() })
-    this.target = this.computeTarget()
-    // Arriving at a clicked marker clears it.
-    if (this.pinned && this.pinned.map === this.map.id && Math.hypot(this.pinned.x - this.me.x, this.pinned.y - this.me.y) < TILE * 1.5) this.pinned = null
-  }
-
-  /** A coarse picture of the current map, the player, and markers for the current mission. */
-  private computeMinimap(): UiStateMinimap {
-    const map = this.map
-    const stepSize = Math.max(1, Math.ceil(Math.max(map.w, map.h) / 72))
-    const w = Math.ceil(map.w / stepSize)
-    const h = Math.ceil(map.h / stepSize)
-    const cells: number[] = []
-    for (let gy = 0; gy < h; gy++)
-      for (let gx = 0; gx < w; gx++) {
-        const tx = Math.min(map.w - 1, gx * stepSize)
-        const ty = Math.min(map.h - 1, gy * stepSize)
-        cells.push(cellAt(map, tx, ty) === Cell.Open || cellAt(map, tx, ty) === Cell.Swim ? 1 : 0)
-      }
-    const [ptx, pty] = tileOf(this.me)
-    const markers: { x: number; y: number; label: string; color: string }[] = []
+    // The music follows the clock: the night track after dark, the day track in daylight.
+    audio.setWorld(this.map.outdoor, t.hour)
     const tg = this.computeTarget()
-    if (tg) markers.push({ x: tg.x, y: tg.y, label: tg.label, color: '#ffd34a' })
-    else {
-      // Inside the goal building, or a mission with no arrow: point at the exit and the friends.
-      const exit = map.doors.find((d) => d.kind === 'exit')
-      if (exit) markers.push({ x: exit.x * TILE + 16, y: exit.y * TILE + 16, label: 'Exit', color: '#8ecbff' })
-    }
-    for (const [id, p] of this.party) {
-      const prof = founderMeta(id)
-      if (prof && Math.hypot(p.actor.x - this.me.x, p.actor.y - this.me.y) < 14 * TILE) markers.push({ x: p.actor.x, y: p.actor.y, label: prof.name, color: prof.color })
-    }
-    return { w, h, step: stepSize, cells, px: ptx, py: pty, markers, area: this.map.area ?? this.map.name }
+    this.target = tg
+    this.arrivalHint(tg)
+    setUi({ clock: t.label, area, prompt: it, party, minimap: this.computeMinimap(tg) })
   }
 
-  /** Clicking a marker on the side map points the arrow there and says which way to walk. */
-  pinMarker(i: number): void {
-    const mm = getUi().minimap
-    const m = mm?.markers[i]
-    if (!m || !mm) return
-    this.pinned = { x: m.x, y: m.y, label: m.label, map: this.map.id }
-    this.target = { x: m.x, y: m.y, label: m.label }
-    const dx = m.x - this.me.x
-    const dy = m.y - this.me.y
-    const tiles = Math.max(1, Math.round(Math.hypot(dx, dy) / TILE))
-    const ns = dy < -8 ? 'north' : dy > 8 ? 'south' : ''
-    const ew = dx > 8 ? 'east' : dx < -8 ? 'west' : ''
-    const dir = [ns, ew].filter(Boolean).join('-') || 'right here'
-    toast(`${m.label}: ${tiles} tile${tiles === 1 ? '' : 's'} ${dir}. Follow the yellow arrow.`, 'info')
+  /** Tell the player what to do once, when they reach the current mission target. */
+  private arrivalHint(tg: { x: number; y: number; label: string; at?: string } | null): void {
+    if (!tg || this.drive || uiBusy()) return
+    const { step } = currentStep(this.player, this.company)
+    const line = tg.at ?? step.at
+    const d = Math.hypot(tg.x - this.me.x, tg.y - this.me.y)
+    const key = `${step.id}|${Math.round(tg.x)}|${Math.round(tg.y)}`
+    if (d <= 2.2 * TILE && this.arrivedKey !== key) {
+      this.arrivedKey = key
+      if (line) toast(line, 'info')
+    } else if (d > 3.5 * TILE && this.arrivedKey === key) {
+      this.arrivedKey = ''
+    }
   }
 
-  clearPin(): void {
-    this.pinned = null
+  /** The player's tile and facing, the one current mission target, and the places marked on the map. */
+  private computeMinimap(tg: { x: number; y: number; label: string; at?: string } | null): UiStateMinimap {
+    const [ptx, pty] = tileOf(this.me)
+    const target = tg ? { x: tg.x, y: tg.y, label: tg.label, meters: distanceMeters(tg.x - this.me.x, tg.y - this.me.y), dir: compassDir(tg.x - this.me.x, tg.y - this.me.y) } : null
+    const city = this.regionHere()
+    const homeId = this.player.home ? this.player.home.split(':')[1]! : null
+    const pois = city ? cityPois(city, { homeBuilding: homeId }) : []
+    return { px: ptx, py: pty, dir: this.me.dir, target, area: this.map.area ?? this.map.name, pois, region: city?.id ?? this.map.id }
   }
 
   private sendPos(force: boolean): void {
@@ -1669,49 +1712,22 @@ export class Game {
     net.send({ t: 'pos', map: this.map.id, x: me.x, y: me.y, dir: me.dir, pose: me.pose, ride: me.ride, moving: me.moving })
   }
 
-  /** Where the arrow points: the story's next place, or the way out of where you are. */
-  private computeTarget(): { x: number; y: number; label: string } | null {
-    if (this.pinned && this.pinned.map === this.map.id) return { x: this.pinned.x, y: this.pinned.y, label: this.pinned.label }
+  /** Where the arrow points: the current mission target, at a fixed reachable place. */
+  private computeTarget(): { x: number; y: number; label: string; at?: string } | null {
     const { step } = currentStep(this.player, this.company)
     const tgt = step.target?.(this.player, this.company)
     if (!tgt) return null
     const city = this.regionHere() ?? buildCity()
-    if (tgt.map === 'sfo' && this.map.id === 'sfo') {
-      const d = this.map.doors.find((x) => x.to === 'station:sfo_bart')
-      return d ? { x: d.x * TILE + 16, y: d.y * TILE + 16, label: 'BART' } : null
-    }
-    let b: Building | undefined
-    if (tgt.building) b = buildingById(tgt.building)
-    else if (tgt.map && (tgt.map.startsWith('u:') || tgt.map.startsWith('s:'))) {
-      if (this.map.id === tgt.map) return null
-      b = buildingById(tgt.map.split(':')[1]!)
-    } else if (tgt.kind || tgt.tag) {
-      const here = this.worldPos()
-      let bestD = Infinity
-      for (const x of city.buildings) {
-        if (!x.door) continue
-        if (tgt.kind && x.kind !== tgt.kind) continue
-        if (tgt.tag && !x.tags.includes(tgt.tag)) continue
-        const dd = Math.hypot(x.door.x - here.x, x.door.y - here.y)
-        if (dd < bestD) {
-          bestD = dd
-          b = x
-        }
-      }
-    }
-    if (!b?.door) return null
-    if (b.map !== city.id) {
-      // The goal is in the other region: head for the Caltrain.
-      const st = city.stations.find((s) => s.line === 'caltrain' && s.building)
-      const sb = st?.building ? buildingById(st.building) : undefined
-      if (!sb?.door) return null
-      b = sb
-    }
-    if (this.map.outdoor && b.door) return { x: b.door.x * TILE + 16, y: b.door.y * TILE + 16, label: b.name }
-    // Inside somewhere else: point at the exit.
-    if (this.buildingHere()?.id === b.id) return null
-    const exit = this.map.doors.find((d) => d.kind === 'exit') ?? this.map.objects.find((o) => o.data?.elevator)
-    return exit ? { x: exit.x * TILE + 16, y: exit.y * TILE + 16, label: 'Exit' } : null
+    const homeB = this.player.home ? buildingById(this.player.home.split(':')[1]!) : undefined
+    const anchor = homeB?.door && homeB.map === city.id ? { x: homeB.door.x, y: homeB.door.y } : { x: city.spawn.x, y: city.spawn.y }
+    return resolveMissionTarget({
+      target: tgt,
+      map: this.map,
+      city,
+      me: { x: this.me.x, y: this.me.y },
+      anchor,
+      party: [...this.party.entries()].map(([id, p]) => ({ name: p.actor.name, x: p.actor.x, y: p.actor.y, met: !!this.player.story.flags[`met_${id}`] })),
+    })
   }
 
   /** The player's position in the city, even indoors. */
@@ -1780,9 +1796,29 @@ export class Game {
     const y = sy * dpr
     const pad = 40 * dpr
     const onScreen = x > pad && y > pad && x < c.width - pad && y < c.height - pad
+    const dist = distanceMeters(tg.x - this.me.x, tg.y - this.me.y)
+    const dir = compassDir(tg.x - this.me.x, tg.y - this.me.y)
+    const label = tg.label.length > 26 ? `${tg.label.slice(0, 25)}…` : tg.label
+    const font = `600 ${Math.round(11 * dpr)}px "Pixelify Sans", monospace`
     ctx.save()
     if (onScreen) {
+      const pulse = 0.5 + 0.5 * Math.sin(now / 260)
       const bob = Math.sin(now / 200) * 5 * dpr
+      // A soft beam from the ground up, so the waypoint reads as "here".
+      const beamH = 86 * dpr
+      const g = ctx.createLinearGradient(x, y - beamH, x, y)
+      g.addColorStop(0, 'rgba(255, 211, 74, 0)')
+      g.addColorStop(0.65, `rgba(255, 211, 74, ${0.24 + pulse * 0.12})`)
+      g.addColorStop(1, `rgba(255, 211, 74, ${0.5 + pulse * 0.15})`)
+      ctx.fillStyle = g
+      ctx.fillRect(x - 9 * dpr, y - beamH, 18 * dpr, beamH)
+      // A pulsing ring on the ground under it.
+      ctx.strokeStyle = `rgba(255, 211, 74, ${0.55 + pulse * 0.35})`
+      ctx.lineWidth = 2.5 * dpr
+      ctx.beginPath()
+      ctx.ellipse(x, y, (20 + pulse * 7) * dpr, (9 + pulse * 3) * dpr, 0, 0, Math.PI * 2)
+      ctx.stroke()
+      // The bobbing arrow above the beam.
       ctx.fillStyle = '#ffd34a'
       ctx.strokeStyle = '#1c1626'
       ctx.lineWidth = 2 * dpr
@@ -1793,7 +1829,17 @@ export class Game {
       ctx.closePath()
       ctx.fill()
       ctx.stroke()
+      // Name and distance in metres.
+      const text = `${label} · ${dist} m`
+      ctx.font = font
+      ctx.textAlign = 'center'
+      ctx.fillStyle = '#fff'
+      ctx.strokeStyle = '#1c1626'
+      ctx.lineWidth = 3 * dpr
+      ctx.strokeText(text, x, y - 56 * dpr + bob)
+      ctx.fillText(text, x, y - 56 * dpr + bob)
     } else {
+      // Off the screen: a rim arrow plus the name and the distance.
       const cx = c.width / 2
       const cy = c.height / 2
       const ang = Math.atan2(y - cy, x - cx)
@@ -1813,14 +1859,14 @@ export class Game {
       ctx.fill()
       ctx.stroke()
       ctx.rotate(-ang)
-      ctx.font = `${Math.round(11 * dpr)}px "Pixelify Sans", monospace`
+      ctx.font = font
       ctx.textAlign = 'center'
       ctx.fillStyle = '#fff'
       ctx.strokeStyle = '#1c1626'
       ctx.lineWidth = 3 * dpr
-      const label = tg.label.length > 26 ? `${tg.label.slice(0, 25)}…` : tg.label
-      ctx.strokeText(label, 0, -18 * dpr)
-      ctx.fillText(label, 0, -18 * dpr)
+      const text = `${label} · ${dist} m${dir === 'here' ? '' : ` ${dir}`}`
+      ctx.strokeText(text, 0, -18 * dpr)
+      ctx.fillText(text, 0, -18 * dpr)
     }
     ctx.restore()
   }

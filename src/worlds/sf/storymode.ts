@@ -224,7 +224,7 @@ export const DECISIONS: DecisionPoint[] = [
   },
   {
     id: 'name_the_company',
-    chapter: 3,
+    chapter: 2,
     title: 'The name on the door',
     setup: 'The lawyer asks what to put on the incorporation papers. Atharv wants something loud. Yedhu wants something honest.',
     where: 'city_hall',
@@ -730,6 +730,8 @@ export interface BossFight {
   /** What the fight is really about, shown under the name. */
   stake: string
   intro: string
+  /** One short line the boss opens with, shown on the battle intro banner. */
+  taunt: string
   moves: BossMove[]
   win: BossOutcome
   lose: BossOutcome
@@ -758,6 +760,7 @@ export const BOSSES: BossFight[] = [
     name: 'Demo Day',
     stake: 'The room decides if you exist',
     intro: 'Why Combinator demo day. Five hundred investors, one stage, four minutes. Your friends are in the front row with your laptop bag.',
+    taunt: '“Four minutes, five hundred investors. Go.”',
     moves: [
       {
         boss: 'The timer starts. The projector does not.',
@@ -791,6 +794,7 @@ export const BOSSES: BossFight[] = [
     name: 'Sellforce Comes Calling',
     stake: 'Your cofounder, or the whole company',
     intro: 'A Sellforce VP books the room upstairs. There is fruit. There is a contract. They want to buy the company, or take your best friend to run their new lab.',
+    taunt: '“We will pay $6M. Or we take your best friend.”',
     moves: [
       {
         boss: '“We will pay $6M for the company, today.”',
@@ -824,6 +828,7 @@ export const BOSSES: BossFight[] = [
     name: 'The Patent Letter',
     stake: 'The company can be shut down',
     intro: 'A shell company with one patent and no product sends a letter: $8M, or court. Your friends read it twice.',
+    taunt: '“$8M, or court. Your choice.”',
     moves: [
       {
         boss: '“We own the idea of a list that updates.”',
@@ -857,6 +862,7 @@ export const BOSSES: BossFight[] = [
     name: 'The Money Runs Out',
     stake: 'Payroll on Friday',
     intro: 'The bank balance is a number you check twice. Payroll is Friday. Two engineers have already updated their profiles.',
+    taunt: '“Payroll is Friday. Good luck.”',
     moves: [
       {
         boss: 'The lead engineer puts a resignation letter on the table.',
@@ -883,6 +889,40 @@ export const BOSSES: BossFight[] = [
     win: { line: 'Payroll clears on Friday. Nobody says much. Your friends order pizza and put it on the company card, just because they can.', flags: { crunch: 'win' }, stats: { runway: 2, friends: 8, reputation: 3 } },
     lose: { line: 'Friday comes. Three people are gone by noon, and the office is very quiet.', flags: { crunch: 'lose', burned: true }, stats: { team: -2, friends: -12, runway: -1, reputation: -8 } },
     draw: { line: 'You make payroll by a day. The month after is a question nobody asks out loud.', flags: { crunch: 'draw' }, stats: { runway: 0.5, friends: -2 } },
+  },
+  {
+    id: 'bank',
+    chapter: 7,
+    name: 'The Bank',
+    stake: 'The price of the bell',
+    intro: 'The bankers behind the listing call you into a marble room. There is cold coffee and a term sheet with a lot of zeroes. They want a bigger raise, a bigger price, and a piece of everything you have not promised yet.',
+    taunt: '“Sign here, and the bell is yours.”',
+    moves: [
+      {
+        boss: 'The banker taps the term sheet: “The raise is too small. Double it, or we walk.”',
+        replies: [
+          { label: 'Walk them through the real numbers', stat: ['quality', 50], good: 'You show the growth and the margins. They stop tapping and start writing.', bad: 'The numbers do not hold up under the marble lights. They exchange a look.' },
+          { label: 'Hold your price and your pace', stat: ['reputation', 60], good: 'You say the company is worth what it is worth. The room believes you.', bad: 'They have heard that line from every founder in the city.' },
+        ],
+      },
+      {
+        boss: '“A lock-up. None of the founders sell for a year. And your friends sign too.”',
+        replies: [
+          { label: 'Ask your friends what they think first', stat: ['friends', 60], good: 'The bankers see three people who trust each other. They relax the clause.', bad: 'Your friends read the fine print after you already agreed. It sits badly.', friend: '{friend} reads the clause out loud. The bankers quietly cross out a line.' },
+          { label: 'Counter with a shorter lock-up', stat: ['runway', 2], good: 'Six months instead of twelve. They take it, and the room moves on.', bad: 'The bankers want a year, and they have the paperwork.' },
+        ],
+      },
+      {
+        boss: '“One last thing. A board seat for the bank.”',
+        replies: [
+          { label: 'Offer an observer seat instead', stat: ['reputation', 55], good: 'An observer sits in, listens, and does not vote. They agree.', bad: 'The bank wants a vote, not a listener. The room turns cold.' },
+          { label: 'Refuse and remind them who built it', stat: ['quality', 45], good: 'You remind them the bell does not ring without your product. They drop it.', bad: 'Your voice cracks. The bankers smile like they won already.', friend: '{friend} slides the product numbers across the table. The board seat vanishes.' },
+        ],
+      },
+    ],
+    win: { line: 'You leave the marble room with the bell still in reach and your name still on the door. The bankers wait for you at the exchange.', flags: { bank: 'win' }, stats: { reputation: 6, runway: 1, friends: 2 } },
+    lose: { line: 'You sign the sheet as it is. The listing is alive, but the bankers own the room. The coffee in the lobby tastes like theirs.', flags: { bank: 'lose' }, stats: { reputation: -6, runway: -1, friends: -2 } },
+    draw: { line: 'Nobody moves. The term sheet sits on the table, half signed, while both sides wait for the other to blink.', flags: { bank: 'draw' }, stats: { reputation: 1 } },
   },
 ]
 

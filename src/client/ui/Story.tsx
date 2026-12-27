@@ -1,12 +1,15 @@
 // The story mode on screen: the five stat bars, the choice panel, the boss fight and the ending.
 // All words and rules come from storymode.ts; this file only shows them and asks the server.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { chapterOf, currentStep, STORY } from '../../worlds/sf/story'
-import { BOSSES, bossById, BOSS_HP, currentMove, decided, decisionById, ENDINGS, endingById, newStats, replyLands, STAT_LABEL, STAT_ORDER, type StoryStats } from '../../worlds/sf/storymode'
+import { BOSSES, bossById, decided, decisionById, ENDINGS, endingById, newStats, STAT_LABEL, STAT_ORDER, type StoryStats } from '../../worlds/sf/storymode'
+import { audio } from '../audio'
 import { money, report } from '../game'
 import { net } from '../net'
 import { setUi, toast, useUi } from '../store'
+import { BossBattle } from './BossBattle'
 import { game } from './GameView'
+import { opportunityGuide } from '../guide'
 
 export function useStoryStats(): StoryStats {
   const me = useUi((s) => s.me)
@@ -51,6 +54,7 @@ export function storyChapter(stepIndex: number) {
 export function StoryPanel({ focus }: { focus?: string }) {
   const me = useUi((s) => s.me)
   const co = useUi((s) => s.company)
+  const mm = useUi((s) => s.minimap)
   const [busy, setBusy] = useState(false)
   if (!me) return null
   const { index, step } = currentStep(me, co)
@@ -92,6 +96,24 @@ export function StoryPanel({ focus }: { focus?: string }) {
             </div>
             <b>{step.title}</b>
             <div className="small muted">{step.hint}</div>
+            {step.guide?.length > 0 && (
+              <ol className="guide-list small">
+                {step.guide.map((g, i) => (
+                  <li key={i}>{g}</li>
+                ))}
+                {opportunityGuide(step.id, mm).map((g, i) => (
+                  <li key={`opp-${i}`}>{g}</li>
+                ))}
+              </ol>
+            )}
+            <div className="row" style={{ gap: 6, marginTop: 6 }}>
+              <button className="btn ghost small" onClick={() => setUi({ panel: null, phone: 'hire' })}>
+                Hire app
+              </button>
+              <button className="btn ghost small" onClick={() => setUi({ panel: null, phone: 'raise' })}>
+                Raise app
+              </button>
+            </div>
             {next && <div className="small muted">Next: {next.title}</div>}
           </div>
           <div className="story-bars">
@@ -207,73 +229,20 @@ export function BossPanel() {
       </div>
     )
   }
-  const move = currentMove(fight, state)
-  const over = state.over
-  return (
-    <div className="modal-wrap">
-      <div className="box modal wide">
-        <div className="modal-head">
-          <h2>{fight.name}</h2>
-          <span className="small muted">{fight.stake}</span>
-        </div>
-        <div className="col scroll" style={{ minHeight: 0 }}>
-          <div className="story-bars">
-            <div className="stat-line">
-              <span>Them</span>
-              <div className="bar">
-                <i style={{ width: `${(state.bossHp / BOSS_HP) * 100}%`, background: '#d9536a' }} />
-              </div>
-              <b>{state.bossHp}</b>
-            </div>
-            <div className="stat-line">
-              <span>You</span>
-              <div className="bar">
-                <i style={{ width: `${(state.stake / BOSS_HP) * 100}%`, background: '#5fd28a' }} />
-              </div>
-              <b>{state.stake}</b>
-            </div>
-          </div>
-          <div className="paper" style={{ padding: 10 }}>
-            <b>{over ? (over === 'win' ? 'You won.' : over === 'lose' ? 'You lost.' : 'A draw.') : move.boss}</b>
-            <div className="small muted">{state.log[state.log.length - 1]}</div>
-          </div>
-          {!over && (
-            <div className="list">
-              {move.replies.map((r, i) => (
-                <button key={i} className="btn ghost" disabled={busy} onClick={() => void reply(i)} style={{ textAlign: 'left' }}>
-                  {r.label}
-                  <span className="small muted">
-                    {' '}
-                    · needs {r.stat ? `${STAT_LABEL[r.stat[0]]} ${r.stat[1]}+` : r.flag ? r.flag.replaceAll('_', ' ') : 'nothing'}
-                    {replyLands(r, st, me.story.flags) ? ' · you have it' : ' · risky'}
-                  </span>
-                </button>
-              ))}
-              <button className="btn" disabled={busy || state.friendUsed} onClick={() => void help()}>
-                {state.friendUsed ? 'Nobody left to step in' : 'Ask a friend to step in (once)'}
-              </button>
-            </div>
-          )}
-          {over && (
-            <button
-              className="btn"
-              onClick={async () => {
-                await net.act('boss', { action: 'close' })
-                if (me.story.flags.ipo || me.story.flags.sold || me.story.flags.small) setUi({ panel: { kind: 'ending' } })
-                else setUi({ panel: null })
-              }}
-            >
-              Back to the story
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  )
+  const close = async () => {
+    await net.act('boss', { action: 'close' })
+    if (me.story.flags.ipo || me.story.flags.sold || me.story.flags.small) setUi({ panel: { kind: 'ending' } })
+    else setUi({ panel: null })
+  }
+  return <BossBattle fight={fight} state={state} me={me} stats={st} busy={busy} onReply={(i) => void reply(i)} onHelp={() => void help()} onClose={() => void close()} />
 }
 
 export function EndingPanel() {
   const me = useUi((s) => s.me)
+  useEffect(() => {
+    audio.setEnding(true)
+    return () => audio.setEnding(false)
+  }, [])
   if (!me) return null
   const id = String(me.story.flags.ending ?? '')
   const ending = endingById(id) ?? ENDINGS[3]!

@@ -122,4 +122,20 @@ export class Net {
   }
 }
 
-export const net = new Net()
+export interface NetLike {
+  skew: number
+  connected: boolean
+  onStatus: ((connected: boolean) => void) | null
+  connect(): void
+  forget(): void
+  on(fn: (m: ServerMsg) => void): () => void
+  send(m: ClientMsg): void
+  act(a: string, p?: Record<string, unknown>): Promise<ActResult>
+  now(): number
+}
+
+import { isLocalMode, LocalNet } from './local'
+
+// The Android app runs fully offline with the world inside the page; the web and desktop
+// builds use the WebSocket connection to the Bun server.
+export const net: NetLike = isLocalMode() ? new LocalNet() : new Net()

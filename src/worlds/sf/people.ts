@@ -91,7 +91,7 @@ export interface Scouted {
 }
 
 /** People who are only visiting a place: they don't work there. */
-const VISITORS = new Set(['customer', 'founder', 'engineer', 'resident', 'student'])
+const VISITORS = new Set(['customer', 'founder', 'engineer', 'resident', 'student', 'candidate'])
 
 /**
  * Who someone in a room works for and in what industry: the company in an office, the firm at a VC

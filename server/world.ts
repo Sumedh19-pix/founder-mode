@@ -5,7 +5,6 @@
 // one company each.
 
 import type { ServerWebSocket } from 'bun'
-import { createHash } from 'node:crypto'
 import { randomLook } from '../src/engine/art/people'
 import { TILE } from '../src/engine/types'
 import { worldTime } from '../src/shared/clock'
@@ -17,9 +16,50 @@ import { founder, isFounderId } from '../src/worlds/sf/npcs'
 import { drainHour, newPlayer, simulateDay, valuationOf } from '../src/worlds/sf/sim'
 import { chapterOf, currentStep, migrateStoryStep, STORY } from '../src/worlds/sf/story'
 import { act } from './actions'
-import type { Store } from './db'
 import { aiAvailable } from './ai'
 import { chatter, type NpcMemory } from './prompts'
+
+/** What the world needs from its storage. The server store is SQLite; the app uses localStorage. */
+export interface WorldStore {
+  players(): { account: string; player: Player }[]
+  companies(): Company[]
+  units(): UnitState[]
+  news(limit: number): NewsItem[]
+  savePlayer(account: string, p: Player): void
+  deletePlayer(id: string): void
+  saveCompany(c: Company): void
+  saveUnit(u: UnitState): void
+  memory(owner: string, npc: string): NpcMemory | undefined
+  saveMemory(owner: string, npc: string, m: NpcMemory): void
+  addNews(item: NewsItem): void
+  deleteNews(test: (text: string) => boolean): void
+  transaction(fn: () => void): void
+}
+
+/** A stable account id from a device key, without node:crypto (so the world also runs in a page). */
+function accountKey(key: string): string {
+  const s = `pixelworld|${key}`
+  let out = ''
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  let h3 = 0x9e3779b9
+  let h4 = 0x85ebca6b
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
+    h2 = Math.imul(h2 + c, 0x85ebca6b) >>> 0
+    h3 = Math.imul(h3 ^ (c + i), 0xc2b2ae35) >>> 0
+    h4 = Math.imul(h4 + (c ^ (i << 3)), 0x27d4eb2f) >>> 0
+  }
+  for (const h of [h1, h2, h3, h4]) out += h.toString(16).padStart(8, '0')
+  return out
+}
+
+function newId(): string {
+  const c = globalThis.crypto as Crypto | undefined
+  if (c?.randomUUID) return c.randomUUID().slice(0, 12)
+  return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6)
+}
 
 export interface SocketData {
   ip: string
@@ -69,7 +109,7 @@ export class World {
   /** True on the desktop app: saves from older versions or other accounts belong to this Mac. */
   readonly adoptOrphans: boolean
 
-  constructor(readonly store: Store, opts: { adoptOrphans?: boolean } = {}) {
+  constructor(readonly store: WorldStore, opts: { adoptOrphans?: boolean } = {}) {
     this.adoptOrphans = !!opts.adoptOrphans
     for (const { account, player } of store.players()) {
       // Old saves stored a step in the old 24-step list. Move it to the missions list once.
@@ -295,7 +335,7 @@ export class World {
     switch (m.t) {
       case 'hello': {
         if (typeof m.key !== 'string' || m.key.length < 16 || m.key.length > 128) return this.send(s, { t: 'err', msg: 'bad key' })
-        s.account = createHash('sha256').update(`pixelworld|${m.key}`).digest('hex').slice(0, 32)
+        s.account = accountKey(m.key)
         if (this.chars(s.account).length === 0) this.adoptSaves(s.account)
         this.send(s, { t: 'hello', chars: this.chars(s.account), now, ai: aiAvailable(), online: this.online.size })
         return
@@ -308,7 +348,7 @@ export class World {
         const profile = which ? founder(which) : null
         const name = profile ? profile.name : cleanName(m.name)
         if (!name) return this.send(s, { t: 'err', msg: 'Pick a gamertag: 2-18 letters, numbers, spaces, - or _.' })
-        const id = `p_${crypto.randomUUID().slice(0, 12)}`
+        const id = `p_${newId()}`
         const look = profile ? profile.look : sanitizeLook(m.look, id)
         const fresh = newPlayer(id, name, look, now, worldTime(now).day, which ? { founder: which } : undefined)
         this.players.set(id, fresh)
@@ -357,7 +397,7 @@ export class World {
           if (founderNames.has(name.toLowerCase())) return this.send(s, { t: 'err', msg: `${name} is a founder. Pick that founder above, or another name.` })
           if ([...this.players.values()].some((p) => p.name.toLowerCase() === name.toLowerCase() && !p.founder)) return this.send(s, { t: 'err', msg: 'That gamertag is taken.' })
         }
-        const id = `p_${crypto.randomUUID().slice(0, 12)}`
+        const id = `p_${newId()}`
         const look = founderProfile ? founderProfile.look : sanitizeLook(m.look, id)
         // Everyone, founder or not, starts in the arrivals hall at SFO. The office comes later.
         const p = newPlayer(id, name, look, now, worldTime(now).day, which ? { founder: which } : undefined)

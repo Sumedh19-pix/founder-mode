@@ -6,6 +6,7 @@ import type { ServerMsg } from '../src/shared/protocol'
 import { Store } from '../server/db'
 import { World, type Session } from '../server/world'
 import { answerBoss, bossById, BOSS_TURNS, choose, decisionById, decisionOpen, endingFor, friendAssist, newStats, openDecisions, startBoss, type Flags, type StoryStats } from '../src/worlds/sf/storymode'
+import { STORY, chapterOf, currentStep } from '../src/worlds/sf/story'
 
 function socket(inbox: ServerMsg[]) {
   return { send: (raw: string) => inbox.push(JSON.parse(raw) as ServerMsg), data: { ip: '1.2.3.4' } } as never
@@ -50,6 +51,14 @@ describe('story choices', () => {
     expect(r.flags.hired_first).toBe('friends')
     expect(r.stats.friends).toBeGreaterThan(newStats().friends)
     expect(openDecisions(3, r.flags).some((x) => x.id === d.id)).toBe(false)
+  })
+
+  test('every choice mission can be answered when it is the current mission', () => {
+    STORY.forEach((s, i) => {
+      if (!s.decision) return
+      const d = decisionById(s.decision)!
+      expect(decisionOpen(d, chapterOf(i).n, {}), `${s.id} (step ${i}, chapter ${chapterOf(i).n}, choice chapter ${d.chapter})`).toBe(true)
+    })
   })
 })
 
@@ -177,6 +186,31 @@ describe('story saves', () => {
     expect(p.story.flags.decided_first_hire_who).toBe(true)
     expect(p.storyStats!.friends).toBe(78)
     expect((res.data as { reaction: string }).reaction).toContain('Two weeks')
+  })
+
+  test('the name on the door is accepted at the end of chapter 2 and the mission moves on', async () => {
+    const inbox: ServerMsg[] = []
+    const w = await opened(new Store(':memory:'), inbox)
+    await w.world.message(w.session, JSON.stringify({ t: 'create', name: 'Sumedh', look: {}, founder: 'sumedh' }))
+    const p = w.world.players.get(last(inbox, 'joined')!.me.id)!
+    p.story.step = 13 // the name on the door, last mission of chapter 2
+    expect(currentStep(p, null).step.id).toBe('choice_name_the_company')
+    await w.world.message(w.session, JSON.stringify({ t: 'act', id: 1, a: 'decide', p: { id: 'name_the_company', option: 'honest' } }))
+    const res = last(inbox, 'res')!
+    expect(res.ok).toBe(true)
+    expect(p.story.flags.decided_name_the_company).toBe(true)
+    expect(p.story.flags.brand).toBe('honest')
+    const next = currentStep(p, null)
+    expect(next.step.id).toBe('choice_first_hire_who')
+    expect(chapterOf(next.index).n).toBe(3)
+    // The other option is accepted too on a fresh run.
+    await w.world.message(w.session, JSON.stringify({ t: 'create', name: 'Atharv', look: {}, founder: 'atharv' }))
+    const p2 = w.world.players.get(last(inbox, 'joined')!.me.id)!
+    p2.story.step = 13
+    await w.world.message(w.session, JSON.stringify({ t: 'act', id: 2, a: 'decide', p: { id: 'name_the_company', option: 'loud' } }))
+    expect(last(inbox, 'res')!.ok).toBe(true)
+    expect(p2.story.flags.brand).toBe('loud')
+    expect(currentStep(p2, null).step.id).toBe('choice_first_hire_who')
   })
 
   test('New Game writes the new save before the old one goes', async () => {

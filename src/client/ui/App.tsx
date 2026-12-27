@@ -3,6 +3,8 @@ import { pixToDataUrl } from '../../engine/art/canvas'
 import { BOTTOMS, GLASSES, HAIR_COLORS, HAIR_STYLES, HATS, type Look, paintPerson, randomLook, SHOES, SKIN, TOPS } from '../../engine/art/people'
 import { Pix } from '../../engine/art/pix'
 import { FOUNDERS } from '../../worlds/sf/npcs'
+import { audio } from '../audio'
+import { musicCredit } from '../music'
 import { net } from '../net'
 import { setUi, useUi } from '../store'
 import { GameView } from './GameView'
@@ -14,7 +16,10 @@ export function App() {
   return (
     <div className="title">
       <div className="box title-card">
-        <div className="logo">Founder Mode</div>
+        <div className="logo-wrap">
+          <div className="logo">Founder Mode</div>
+          <div className="splash">Created by Sumedh</div>
+        </div>
         <div className="muted">Connecting to San Francisco…</div>
       </div>
     </div>
@@ -40,6 +45,11 @@ function Title() {
   const [creating, setCreating] = useState(false)
   const [fresh, setFresh] = useState(false)
   const seen = [...new Set(alive.flatMap((c) => c.endingsSeen ?? []))]
+  useEffect(() => {
+    audio.attach()
+    audio.setScreen('title')
+    return () => audio.setScreen('loading')
+  }, [])
   const newGame = () => {
     if (last && !confirm(`Start a new run? Your current save (${last.name}, chapter ${last.chapter}) stays until the new run is created.`)) return
     setFresh(true)
@@ -51,10 +61,13 @@ function Title() {
       <div className="box title-card scroll">
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-end' }}>
           <div>
-            <div className="logo">
-              Founder
-              <br />
-              Mode
+            <div className="logo-wrap">
+              <div className="logo">
+                Founder
+                <br />
+                Mode
+              </div>
+              <div className="splash">Created by Sumedh</div>
             </div>
             <div className="muted" style={{ marginTop: 6 }}>
               San Francisco · {online} founder{online === 1 ? '' : 's'} online{ai ? '' : ' · characters on rules (no model connected)'}
@@ -120,6 +133,7 @@ function Title() {
           </>
         )}
       </div>
+      <div className="title-music">{musicCredit('title')}</div>
     </div>
   )
 }
